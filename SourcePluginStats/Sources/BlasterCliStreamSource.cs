@@ -19,18 +19,27 @@ public sealed class BlasterCliStreamSource : IServerScanSource
     private readonly CliOptions _options;
     private readonly string _executablePath;
 
+    /// <summary>
+    /// Creates a subprocess scan source wrapping an external <c>Blaster.CLI</c> executable.
+    /// </summary>
     public BlasterCliStreamSource(CliOptions options)
     {
         _options = options;
         _executablePath = Path.GetFullPath(options.BlasterCliPath!);
     }
 
+    /// <inheritdoc />
     public string SourceDescription =>
         $"Blaster.CLI Subprocess ({_options.Transport}, AppIDs: {string.Join(", ", _options.AppIds)})";
 
+    /// <summary>
+    /// Launches the external <c>Blaster.CLI</c> binary, forwards its <c>stderr</c> diagnostics,
+    /// optionally mirrors raw <c>stdout</c> to disk when <c>-saveraw</c> is set, and streams parsed entries.
+    /// </summary>
     public async IAsyncEnumerable<BlasterServerEntry> ScanAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        // --- Configure child process & pass-through CLI flags ---
         var psi = new ProcessStartInfo
         {
             FileName = _executablePath,
@@ -75,6 +84,8 @@ public sealed class BlasterCliStreamSource : IServerScanSource
             psi.ArgumentList.Add(mps.ToString(CultureInfo.InvariantCulture));
         }
 
+        // Inject Steam credentials via environment variables rather than CLI arguments
+        // so secrets remain hidden from `ps aux` / `/proc/<pid>/cmdline` on multi-user hosts.
         if (!string.IsNullOrWhiteSpace(_options.SteamWebApiKey))
             psi.Environment["BLASTER_STEAM_WEBAPI_KEY"] = _options.SteamWebApiKey;
 
@@ -84,10 +95,13 @@ public sealed class BlasterCliStreamSource : IServerScanSource
         if (!string.IsNullOrWhiteSpace(_options.SteamPassword))
             psi.Environment["BLASTER_STEAM_PASSWORD"] = _options.SteamPassword;
 
+        // --- Start process & drain stderr asynchronously ---
         using var process = new Process { StartInfo = psi };
         if (!process.Start())
             throw new InvalidOperationException($"Failed to start process: {_executablePath}");
 
+        // Drain stderr concurrently to avoid OS pipe deadlocks while retaining the first 50 lines
+        // for diagnostic reporting if Blaster.CLI exits with a non-zero status code.
         var stderrLines = new List<string>();
         Task stderrReaderTask = Task.Run(async () =>
         {
@@ -110,6 +124,7 @@ public sealed class BlasterCliStreamSource : IServerScanSource
 
         try
         {
+            // --- Stream & optionally tee raw JSON output ---
             Stream stdoutStream = process.StandardOutput.BaseStream;
             if (!string.IsNullOrWhiteSpace(_options.SaveRawOutputPath))
             {
@@ -156,6 +171,7 @@ public sealed class BlasterCliStreamSource : IServerScanSource
         }
         finally
         {
+            // Flush any raw archive stream and ensure the child process tree is terminated on cancellation.
             if (readStream is TeeReadStream tee)
                 await tee.DisposeAsync();
             else if (rawArchiveStream is not null)
@@ -170,6 +186,9 @@ public sealed class BlasterCliStreamSource : IServerScanSource
         }
     }
 
+    /// <summary>
+    /// Converts a .NET <see cref="LogLevel"/> into the CLI token expected by <c>Blaster.CLI --log-level</c>.
+    /// </summary>
     private static string MapLogLevelArg(LogLevel level) => level switch
     {
         LogLevel.Trace => "trace",

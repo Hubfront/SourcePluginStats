@@ -8,6 +8,10 @@ namespace SourcePluginStats.Models;
 /// </summary>
 public static class GameCatalog
 {
+    /// <summary>
+    /// Curated lookup table mapping Valve client AppIDs to canonical display titles
+    /// so reports use consistent game labels even when servers customize their A2S_INFO game description.
+    /// </summary>
     private static readonly Dictionary<int, string> KnownGames = new()
     {
         // GoldSrc (AMX Mod X)
@@ -45,11 +49,21 @@ public static class GameCatalog
         [4465480] = "Counter-Strike: Global Offensive"
     };
 
+    /// <summary>
+    /// Resolves a human-readable game title for a server's AppID, falling back to the
+    /// server-reported A2S_INFO game string or a generic AppID label for unlisted mods.
+    /// </summary>
+    /// <param name="appId">Valve client application ID associated with the server.</param>
+    /// <param name="reportedGameName">Optional game description returned via A2S_INFO.</param>
+    /// <returns>Canonical game title for display in reports and SQLite history.</returns>
     public static string ResolveGameTitle(int appId, string? reportedGameName = null)
     {
+        // Prefer canonical catalog titles so custom mod descriptions (e.g. "Custom Versus")
+        // do not fragment per-game statistics in summary tables.
         if (KnownGames.TryGetValue(appId, out string? knownTitle))
             return knownTitle;
 
+        // Fall back to the server's A2S_INFO game string for third-party Source/GoldSrc mods.
         if (!string.IsNullOrWhiteSpace(reportedGameName))
             return reportedGameName.Trim();
 

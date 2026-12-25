@@ -13,10 +13,12 @@ namespace SourcePluginStats.Cli;
 /// </summary>
 public sealed class CliOptions
 {
+    // --- Plugin identification & ConVar matching options ---
     public string PluginName { get; set; } = string.Empty;
     public string PluginVersionCvar { get; set; } = string.Empty;
     public List<string> PluginVariableCvars { get; } = new();
 
+    // --- Master Server authentication & transport options (Blaster.CLI compatible) ---
     public string? SteamWebApiKey { get; set; }
     public string? SteamUsername { get; set; }
     public string? SteamPassword { get; set; }
@@ -27,6 +29,7 @@ public sealed class CliOptions
     public string Transport { get; set; } = "web-api";
     public bool TransportExplicitlySet { get; private set; }
 
+    // --- A2S query behavior & diagnostic logging options ---
     public string Format { get; set; } = "list";
     public bool SkipInfo { get; set; }
     public int Concurrency { get; set; } = 10;
@@ -34,10 +37,12 @@ public sealed class CliOptions
     public int? MaxServersPerHost { get; set; }
     public LogLevel LogLevel { get; set; } = LogLevel.Warning;
 
+    // --- Scan input source & raw dump archiving options ---
     public string? BlasterCliPath { get; set; }
     public List<string> InputFiles { get; } = new();
     public string? SaveRawOutputPath { get; set; }
 
+    // --- SQLite persistence, GeoIP, and report export options ---
     public string DatabasePath { get; set; } = "source_plugin_stats.db";
     public string? GeoIpMmdbPath { get; set; }
     public bool UseGeoIpApiFallback { get; set; } = true;
@@ -46,17 +51,27 @@ public sealed class CliOptions
     public string? JsonReportPath { get; set; }
     public bool ShowHelp { get; set; }
 
+    /// <summary>
+    /// Parses command-line arguments, applies environment variable fallbacks (<c>BLASTER_*</c> and <c>STEAM_WEBAPI_KEY</c>),
+    /// and validates required combinations for either live Master Server scans or offline <c>-fromfile</c> imports.
+    /// </summary>
+    /// <param name="args">Raw CLI argument array passed to <c>Main</c>.</param>
+    /// <param name="options">Populated <see cref="CliOptions"/> instance when parsing succeeds.</param>
+    /// <param name="errorMessage">Human-readable validation error message when parsing returns <c>false</c>.</param>
+    /// <returns><c>true</c> if arguments are valid (or <c>--help</c> was requested); otherwise <c>false</c>.</returns>
     public static bool TryParse(string[] args, out CliOptions options, out string? errorMessage)
     {
         options = new CliOptions();
         errorMessage = null;
 
+        // Invoking the binary without arguments prints usage instructions instead of failing with an error.
         if (args.Length == 0)
         {
             options.ShowHelp = true;
             return true;
         }
 
+        // --- Phase 1: Parse individual CLI tokens ---
         for (int i = 0; i < args.Length; i++)
         {
             string rawArg = args[i];
@@ -66,6 +81,8 @@ public sealed class CliOptions
                 return false;
             }
 
+            // Normalize single/double dashes, hyphens, and underscores so both Source-style (-pluginvariable)
+            // and POSIX-style (--steam-webapi-key) flags resolve uniformly.
             string normalized = NormalizeFlag(rawArg);
 
             switch (normalized)
@@ -91,6 +108,9 @@ public sealed class CliOptions
                 case "pluginvariable":
                     if (!TryReadValue(args, ref i, rawArg, out string? variableCvar, out errorMessage))
                         return false;
+
+                    // Preserve insertion order while deduplicating case-insensitively: index 0 acts as
+                    // the primary plugin detection ConVar, and any remaining ConVars are recorded on matches.
                     foreach (string part in variableCvar!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         if (!options.PluginVariableCvars.Contains(part, StringComparer.OrdinalIgnoreCase))
@@ -120,6 +140,8 @@ public sealed class CliOptions
                     break;
 
                 case "appids":
+                    // Consume all following non-flag tokens so both "--appids 500 550" (Blaster.CLI style)
+                    // and "--appids 500,550" work interchangeably.
                     int consumed = 0;
                     while (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
                     {
@@ -163,6 +185,7 @@ public sealed class CliOptions
                     break;
 
                 case "norules":
+                    // Reject --no-rules explicitly instead of running a scan that could never match any plugin ConVar.
                     errorMessage = "Option '--no-rules' cannot be used with SourcePluginStats because plugin detection relies on A2S_RULES queries.";
                     return false;
 
@@ -272,6 +295,8 @@ public sealed class CliOptions
             }
         }
 
+        // --- Phase 2: Apply defaults & environment variable fallbacks ---
+        // Default to Left 4 Dead (500) and Left 4 Dead 2 (550) when --appids is omitted.
         if (options.AppIds.Count == 0)
         {
             options.AppIds.Add(500);
@@ -297,6 +322,7 @@ public sealed class CliOptions
             options.Transport = "steam";
         }
 
+        // --- Phase 3: Validate required plugin options, input files, & transport credentials ---
         if (string.IsNullOrWhiteSpace(options.PluginName))
         {
             errorMessage = "Required option -plugin is missing (e.g. -plugin \"[L4D1 & L4D2] Votekick (Co-op & Versus)\").";
@@ -310,6 +336,7 @@ public sealed class CliOptions
             return false;
         }
 
+        // Offline -fromfile mode needs existing dump files on disk, whereas live scans require credentials matching --transport.
         if (options.InputFiles.Count > 0)
         {
             foreach (string file in options.InputFiles)
@@ -346,6 +373,10 @@ public sealed class CliOptions
         return true;
     }
 
+    /// <summary>
+    /// Expands a leading <c>~</c> or <c>~/</c> prefix to the current user's home directory
+    /// (useful when paths are passed inside quotes or via cron/systemd arguments without shell expansion).
+    /// </summary>
     public static string ExpandUserPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -364,6 +395,9 @@ public sealed class CliOptions
         return trimmed;
     }
 
+    /// <summary>
+    /// Returns the first non-empty trimmed environment variable value among <paramref name="names"/>, or <c>null</c>.
+    /// </summary>
     private static string? FirstNonEmptyEnv(params string[] names)
     {
         foreach (string name in names)
@@ -375,12 +409,18 @@ public sealed class CliOptions
         return null;
     }
 
+    /// <summary>
+    /// Strips leading dashes as well as internal hyphens and underscores for flexible flag matching.
+    /// </summary>
     private static string NormalizeFlag(string flag) =>
         flag.TrimStart('-')
             .Replace("-", string.Empty, StringComparison.Ordinal)
             .Replace("_", string.Empty, StringComparison.Ordinal)
             .ToLowerInvariant();
 
+    /// <summary>
+    /// Advances <paramref name="index"/> and reads the value token following <paramref name="optionName"/>.
+    /// </summary>
     private static bool TryReadValue(string[] args, ref int index, string optionName, out string? value, out string? error)
     {
         if (index + 1 >= args.Length)
@@ -396,6 +436,9 @@ public sealed class CliOptions
         return true;
     }
 
+    /// <summary>
+    /// Writes formatted CLI usage examples and option descriptions to <c>stdout</c>.
+    /// </summary>
     public static void PrintUsage()
     {
         Console.WriteLine("""

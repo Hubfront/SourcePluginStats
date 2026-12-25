@@ -15,6 +15,10 @@ public sealed class StatsDatabase : IDisposable
 {
     private readonly SqliteConnection _connection;
 
+    /// <summary>
+    /// Opens (or creates) the SQLite statistics database at <paramref name="databasePath"/>
+    /// and ensures all tracking and cache tables exist.
+    /// </summary>
     public StatsDatabase(string databasePath)
     {
         string fullPath = Path.GetFullPath(databasePath);
@@ -33,6 +37,10 @@ public sealed class StatsDatabase : IDisposable
         InitializeSchema();
     }
 
+    /// <summary>
+    /// Enables Write-Ahead Logging (WAL) for crash-safe atomic transactions and creates
+    /// the <c>scan_runs</c>, <c>plugin_servers</c>, and <c>geoip_cache</c> tables if missing.
+    /// </summary>
     private void InitializeSchema()
     {
         using SqliteCommand cmd = _connection.CreateCommand();
@@ -95,6 +103,9 @@ public sealed class StatsDatabase : IDisposable
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Loads all previously recorded server sightings for <paramref name="pluginName"/> keyed case-insensitively by endpoint.
+    /// </summary>
     public Dictionary<string, HistoricalServerRecord> LoadPluginHistory(string pluginName)
     {
         var result = new Dictionary<string, HistoricalServerRecord>(StringComparer.OrdinalIgnoreCase);
@@ -140,6 +151,9 @@ public sealed class StatsDatabase : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Attempts to read a cached GeoIP entry for <paramref name="ip"/> that is no older than <paramref name="maxAgeDays"/>.
+    /// </summary>
     public bool TryGetCachedGeoIp(string ip, int maxAgeDays, out GeoLocationInfo? location)
     {
         location = null;
@@ -156,6 +170,7 @@ public sealed class StatsDatabase : IDisposable
         if (!reader.Read())
             return false;
 
+        // Treat stale entries as cache misses so relocated server IPs refresh automatically after maxAgeDays.
         DateTime updatedUtc = ParseIsoUtc(reader.GetString(4));
         if ((DateTime.UtcNow - updatedUtc).TotalDays > maxAgeDays)
             return false;
@@ -168,6 +183,9 @@ public sealed class StatsDatabase : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Inserts or refreshes a resolved GeoIP cache record with the current UTC timestamp.
+    /// </summary>
     public void UpsertCachedGeoIp(string ip, GeoLocationInfo location)
     {
         using SqliteCommand cmd = _connection.CreateCommand();
@@ -190,10 +208,15 @@ public sealed class StatsDatabase : IDisposable
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Atomically persists the run audit row, upserts all active matched servers, and updates status flags
+    /// (<c>query_error</c>, <c>removed</c>, <c>unlisted</c>) for known non-matching servers in one transaction.
+    /// </summary>
     public void SaveScanRun(ScanRunReport report)
     {
         using SqliteTransaction tx = _connection.BeginTransaction();
 
+        // --- 1. Append scan summary row to audit history ---
         using (SqliteCommand runCmd = _connection.CreateCommand())
         {
             runCmd.Transaction = tx;
@@ -228,6 +251,8 @@ public sealed class StatsDatabase : IDisposable
             runCmd.ExecuteNonQuery();
         }
 
+        // --- 2. Upsert active plugin servers ---
+        // Note: ON CONFLICT intentionally leaves first_seen_utc untouched so the original discovery date is preserved.
         foreach (MatchedPluginServer srv in report.ActiveServers)
         {
             using SqliteCommand upsertCmd = _connection.CreateCommand();
@@ -282,6 +307,7 @@ public sealed class StatsDatabase : IDisposable
             upsertCmd.ExecuteNonQuery();
         }
 
+        // --- 3. Update status markers on non-matching historical servers without overwriting last_seen_utc ---
         UpdateKnownServerStatuses(tx, report.PluginName, report.KnownServersWithQueryError, "query_error");
         UpdateKnownServerStatuses(tx, report.PluginName, report.RemovedPluginServers, "removed");
         UpdateKnownServerStatuses(tx, report.PluginName, report.UnlistedKnownServers, "unlisted");
@@ -289,6 +315,9 @@ public sealed class StatsDatabase : IDisposable
         tx.Commit();
     }
 
+    /// <summary>
+    /// Updates <c>last_status</c> for a batch of known servers inside an open transaction while keeping their historical metadata intact.
+    /// </summary>
     private void UpdateKnownServerStatuses(
         SqliteTransaction tx,
         string pluginName,
@@ -311,6 +340,9 @@ public sealed class StatsDatabase : IDisposable
         }
     }
 
+    /// <summary>
+    /// Deserializes the stored JSON dictionary of tracked ConVar values into a case-insensitive dictionary.
+    /// </summary>
     private static Dictionary<string, string?> DeserializeVariables(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -329,11 +361,14 @@ public sealed class StatsDatabase : IDisposable
         }
     }
 
+    /// <summary>Formats a <see cref="DateTime"/> in ISO-8601 round-trip UTC notation (<c>O</c>) for SQLite storage.</summary>
     private static string FormatIsoUtc(DateTime utc) =>
         utc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
+    /// <summary>Parses an ISO-8601 timestamp column back into a normalized UTC <see cref="DateTime"/>.</summary>
     private static DateTime ParseIsoUtc(string value) =>
         DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
 
+    /// <inheritdoc />
     public void Dispose() => _connection.Dispose();
 }

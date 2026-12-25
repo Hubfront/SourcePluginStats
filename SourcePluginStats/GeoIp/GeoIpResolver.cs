@@ -22,10 +22,22 @@ public sealed class GeoIpResolver : IDisposable
     private readonly bool _mmdbSupportsCity;
     private readonly HttpClient _httpClient;
     private int _externalApiCallsInSession;
+
+    // Guard against hitting public ipwho.is rate limits during an initial baseline scan
+    // when no local .mmdb database is installed.
     private const int MaxExternalApiCallsPerRun = 150;
 
+    /// <summary>
+    /// Human-readable summary of the active GeoIP resolution strategy shown in scan reports.
+    /// </summary>
     public string ActiveModeDescription { get; }
 
+    /// <summary>
+    /// Initializes the GeoIP resolver, auto-detecting local MaxMind <c>.mmdb</c> databases when not explicitly specified.
+    /// </summary>
+    /// <param name="database">SQLite database used for the 30-day IP location cache.</param>
+    /// <param name="explicitMmdbPath">Optional path to a local <c>GeoLite2-City.mmdb</c> or <c>GeoLite2-Country.mmdb</c> file.</param>
+    /// <param name="useApiFallback">Whether to query <c>ipwho.is</c> over HTTPS on cache misses when no MMDB hit is available.</param>
     public GeoIpResolver(StatsDatabase database, string? explicitMmdbPath, bool useApiFallback)
     {
         _database = database;
@@ -37,6 +49,8 @@ public sealed class GeoIpResolver : IDisposable
         if (resolvedMmdb is not null)
         {
             _mmdbReader = new DatabaseReader(resolvedMmdb);
+
+            // Inspect MMDB metadata once so LookupMmdb calls TryCity() vs. TryCountry() appropriately.
             _mmdbSupportsCity = _mmdbReader.Metadata.DatabaseType
                 .Contains("City", StringComparison.OrdinalIgnoreCase);
             ActiveModeDescription = $"MaxMind MMDB ({Path.GetFileName(resolvedMmdb)}) + SQLite Cache";
@@ -51,19 +65,26 @@ public sealed class GeoIpResolver : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resolves geographic metadata for a server IP using the tiered cache / MMDB / HTTPS pipeline.
+    /// </summary>
     public async Task<GeoLocationInfo> ResolveAsync(string ipString, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(ipString) || !IPAddress.TryParse(ipString, out IPAddress? ipAddress))
             return GeoLocationInfo.Unknown;
 
+        // Short-circuit RFC1918, loopback, and Valve Steam Datagram Relay (169.254.0.0/16 FakeIP) addresses
+        // without polluting the GeoIP cache or querying external endpoints.
         if (IsPrivateOrReserved(ipAddress))
             return new GeoLocationInfo("SDR", "Valve SDR / Private Network", string.Empty, "local");
 
         string canonicalIp = ipAddress.ToString();
 
+        // Tier 1: Return cached SQLite entry if resolved within the last 30 days.
         if (_database.TryGetCachedGeoIp(canonicalIp, maxAgeDays: 30, out GeoLocationInfo? cached) && cached is not null)
             return cached;
 
+        // Tier 2: Offline lookup against a local MaxMind / DB-IP .mmdb file.
         if (_mmdbReader is not null)
         {
             GeoLocationInfo fromMmdb = LookupMmdb(ipAddress);
@@ -74,6 +95,7 @@ public sealed class GeoIpResolver : IDisposable
             }
         }
 
+        // Tier 3: Keyless HTTPS fallback (ipwho.is) with per-run cap and 150 ms pacing delay.
         if (_useApiFallback && _externalApiCallsInSession < MaxExternalApiCallsPerRun)
         {
             if (_externalApiCallsInSession > 0)
@@ -91,10 +113,14 @@ public sealed class GeoIpResolver : IDisposable
         return GeoLocationInfo.Unknown;
     }
 
+    /// <summary>
+    /// Splits an endpoint string (<c>192.0.2.10:27015</c> or <c>[2001:db8::1]:27015</c>) into its IP and port components.
+    /// </summary>
     public static (string Ip, int Port) SplitEndpoint(string endpoint)
     {
         string trimmed = endpoint.Trim();
 
+        // Bracketed IPv6 notation: [addr]:port
         if (trimmed.StartsWith('['))
         {
             int closeBracket = trimmed.IndexOf(']');
@@ -108,6 +134,7 @@ public sealed class GeoIpResolver : IDisposable
             }
         }
 
+        // Standard IPv4 notation: ip:port
         int lastColon = trimmed.LastIndexOf(':');
         if (lastColon > 0 && int.TryParse(trimmed[(lastColon + 1)..], out int parsedPort))
             return (trimmed[..lastColon], parsedPort);
@@ -115,6 +142,9 @@ public sealed class GeoIpResolver : IDisposable
         return (trimmed, 0);
     }
 
+    /// <summary>
+    /// Queries the local MaxMind <see cref="DatabaseReader"/> using either the City or Country schema.
+    /// </summary>
     private GeoLocationInfo LookupMmdb(IPAddress ipAddress)
     {
         try
@@ -150,6 +180,10 @@ public sealed class GeoIpResolver : IDisposable
         return GeoLocationInfo.Unknown;
     }
 
+    /// <summary>
+    /// Performs a single keyless HTTPS GeoIP lookup against <c>https://ipwho.is/&lt;ip&gt;</c>;
+    /// returns <c>null</c> cleanly on network errors, timeouts, or rate limits.
+    /// </summary>
     private async Task<GeoLocationInfo?> LookupIpWhoIsAsync(string ip, CancellationToken ct)
     {
         try
@@ -162,6 +196,7 @@ public sealed class GeoIpResolver : IDisposable
             using JsonDocument doc = await JsonDocument.ParseAsync(body, cancellationToken: ct);
             JsonElement root = doc.RootElement;
 
+            // ipwho.is returns HTTP 200 with {"success": false, ...} for invalid/unroutable queries or quota exhaustion.
             if (root.TryGetProperty("success", out JsonElement successProp) &&
                 successProp.ValueKind == JsonValueKind.False)
             {
@@ -186,8 +221,12 @@ public sealed class GeoIpResolver : IDisposable
         }
     }
 
+    /// <summary>
+    /// Validates an explicitly provided <c>-geoip</c> path or probes common working-directory and Linux system GeoIP folders.
+    /// </summary>
     private static string? ResolveMmdbPath(string? explicitPath)
     {
+        // Fail fast if the user explicitly passed -geoip with a missing file path.
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
             if (!File.Exists(explicitPath))
@@ -195,6 +234,7 @@ public sealed class GeoIpResolver : IDisposable
             return Path.GetFullPath(explicitPath);
         }
 
+        // Probe City editions before Country editions across CWD, app directory, and standard Debian/Linux paths.
         string[] defaultLocations =
         {
             Path.Combine(Environment.CurrentDirectory, "GeoLite2-City.mmdb"),
@@ -210,6 +250,9 @@ public sealed class GeoIpResolver : IDisposable
         return defaultLocations.FirstOrDefault(File.Exists);
     }
 
+    /// <summary>
+    /// Returns true for loopback, RFC1918 private ranges, IPv6 local addresses, and <c>169.254.0.0/16</c> link-local / Valve SDR FakeIPs.
+    /// </summary>
     private static bool IsPrivateOrReserved(IPAddress ip)
     {
         if (IPAddress.IsLoopback(ip))
@@ -229,6 +272,7 @@ public sealed class GeoIpResolver : IDisposable
         return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal;
     }
 
+    /// <inheritdoc />
     public void Dispose()
     {
         _mmdbReader?.Dispose();
