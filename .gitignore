@@ -1,0 +1,21 @@
+## .NET / Visual Studio build artifacts
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+.vs/
+publish/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## Runtime databases, GeoIP files & raw server dumps
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.mmdb
+*.srv
