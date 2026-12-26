@@ -74,7 +74,7 @@ If `blaster.net` resides in a custom directory, pass `-p:BlasterCliProject=/path
 
 ### 1. Live Scan with Multi-ConVar Inspection (Left 4 Dead 1 & 2)
 
-Pass multiple public ConVars (`FCVAR_NOTIFY`) by repeating `-pluginvariable` and/or separating names with commas. Placing a long-standing ConVar (`sm_votekick_use_banfile`) **first** ensures servers running older pre-v4.0 releases are still matched, while newer ConVars introduced after v4.0 are inspected across all active installations (reporting `<not in A2S_RULES>` on legacy versions and `<empty>` when left blank):
+Pass multiple public ConVars (`FCVAR_NOTIFY`) by repeating `-pluginvariable` and/or separating names with commas. Placing the baseline v4.0 ConVar (`sm_votekick_use_banfile`) **first** specifically targets v4.0+ fork installations (excluding older v3.x releases), while additional ConVars introduced in later v4.x updates are inspected across those matched servers (reporting `<not in A2S_RULES>` on earlier v4.x versions and `<empty>` when left blank):
 
 ```bash
 ./publish/SourcePluginStats \
