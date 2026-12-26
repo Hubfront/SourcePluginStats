@@ -74,7 +74,7 @@ If `blaster.net` resides in a custom directory, pass `-p:BlasterCliProject=/path
 
 ### 1. Live Scan with Multi-ConVar Inspection (Left 4 Dead 1 & 2)
 
-Pass multiple public ConVars (`FCVAR_NOTIFY`) by repeating `-pluginvariable` and/or separating names with commas. Placing the baseline v4.0 ConVar (`sm_votekick_use_banfile`) **first** specifically targets v4.0+ fork installations (excluding older v3.x releases), while additional ConVars introduced in later v4.x updates are inspected across those matched servers (reporting `<not in A2S_RULES>` on earlier v4.x versions and `<empty>` when left blank):
+Pass multiple public ConVars (`FCVAR_NOTIFY`) by repeating `-pluginvariable` and/or separating names with commas. In this example for [`[L4D1 & L4D2] Votekick (Co-op & Versus)`](https://github.com/Hubfront/L4D1-L4D2-Votekick-Coop-Versus), placing `sm_votekick_use_banfile` (introduced in v4.0, the initial fork from Dragokas's v3.5) **first** specifically matches v4.0+ fork installations while excluding older v3.5 servers. Additional ConVars—covering both inherited permissions (`sm_votekick_accessflag`, `sm_votekick_vetoflag`) and options added in v5.0/v6.0 (`sm_votekick_initiator_anonymous`, `sm_votekick_otherteam_info_level`, `sm_votekick_show_admin_kick_reason`)—are inspected across matched servers (reporting `<not in A2S_RULES>` on versions predating a ConVar and `<empty>` when left blank):
 
 ```bash
 ./publish/SourcePluginStats \
