@@ -40,7 +40,7 @@ Source 1 and GoldSrc titles answering `A2S_RULES` queries can be scanned using t
 
 ## Building
 
-Clone `SourcePluginStats` next to [`blaster.net`](https://github.com/Hubfront/blaster.net) (for L4D/large-ruleset A2S fixes, ensure your `blaster.net` checkout includes the multi-packet/challenge fixes):
+Clone `SourcePluginStats` next to [`blaster.net`](git clone https://github.com/alliedmodders/blaster.net.git):
 
 ```text
 workspace/
